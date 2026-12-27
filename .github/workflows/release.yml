@@ -1,0 +1,77 @@
+name: Build and publish public Android beta
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: questling-public-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout audited source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Configure JDK 17 and SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+      - name: Fetch verified model assets
+        run: python3 scripts/fetch_models.py
+      - name: Test and build unsigned release APK
+        run: bash gradlew --no-daemon -PquestlingArm64 assembleRelease testReleaseUnitTest
+      - name: Sign and verify release
+        shell: bash
+        env:
+          SIGNING_KEY_B64: ${{ secrets.QUESTLING_SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.QUESTLING_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          version="$(sed -n "s/.*versionName '\\([^']*\\)'.*/\\1/p" app/build.gradle | head -1)"
+          [[ "$version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]
+          test -n "$SIGNING_KEY_B64"
+          test -n "$SIGNING_PASSWORD"
+          key="$(mktemp --suffix=.p12)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$key"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          tools="$SDK/build-tools/35.0.0"
+          mkdir -p dist
+          unsigned="app/build-arm64/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$unsigned"
+          apk="dist/Questling-v$version-Android-arm64.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias questling --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out "$apk" "$unsigned"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > dist/apk-info.txt
+          grep -F "package: name='com.mambo.questling.publicapp'" dist/apk-info.txt
+          grep -F "native-code: 'arm64-v8a'" dist/apk-info.txt
+          if grep -q 'application-debuggable' dist/apk-info.txt; then echo "Refusing a debuggable APK"; exit 1; fi
+          unzip -tq "$apk"
+          (cd dist && sha256sum "Questling-v$version-Android-arm64.apk" > SHA256SUMS.txt)
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish verified release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$RELEASE_VERSION"
+          gh release create "$tag" "dist/Questling-v$RELEASE_VERSION-Android-arm64.apk" dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Questling $tag" --notes-file RELEASE_NOTES.md --prerelease
