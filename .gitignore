@@ -1,0 +1,27 @@
+# Local builds and generated model files
+.gradle/
+.toolchain/
+local.properties
+**/build/
+**/build-arm64/
+app/src/main/assets/*.task
+*.apk
+*.aab
+*.apks
+# Never commit credentials, signing keys, local evidence or backups
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.pfx
+keystore.properties
+signing.properties
+**/private_ai_config.xml
+**/evidence/
+**/capture/
+.idea/
+*.iml
+.DS_Store
