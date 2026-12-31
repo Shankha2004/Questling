@@ -260,8 +260,8 @@ public class MainActivity extends ComponentActivity {
     private void workoutIntro(Quest q){
         base("Workout",false);back("Quest board");heading(q.title,q.detail());
         LinearLayout c=card(PALE);add(c,txt("Camera check",21,DARK,true));space(c,8);
-        add(c,txt(q.kind.equals("PUSHUP")?"Prop your phone in front of you, low to the floor. Face the camera in your starting push-up position. Only both shoulders need to be visible. Keep them centered with space below for the downward movement.":q.kind.equals("PLANK")?"Prop the phone low in front of you, just like push-ups. Keep both shoulders visible, level and centered. Your legs do not need to be in the frame.":q.kind.equals("JACK")?"Face the phone. Keep both shoulders and hands visible, including when your hands are overhead. If your feet also fit in frame, the app checks them too. Start with feet together and arms down.":"Place your phone sideways to your body (side view). Keep shoulders, hips, knees and ankles in view. Use a stable surface and good light.",15,INK,false));space(c,10);
-        add(c,txt(q.kind.equals("PUSHUP")?"Start with straight arms and hold briefly to set your top line. Lower both shoulders to the bottom line and return to the top. This estimates reps from shoulders; it cannot confirm lower-body form.":q.kind.equals("PLANK")?"Get into your plank with a straight body and hold still to set the shoulder guide. The timer runs only when your shoulders stay aligned. A sustained loss of alignment resets it. Lower-body form is not checked.":q.kind.equals("SQUAT")?"Stand tall, lower into a controlled squat, then stand fully again.":"Raise both hands overhead, spread your feet, then return. If feet are visible at the start, foot movement is checked as well. Otherwise arms-only mode estimates reps.",14,MUTED,false));space(c,10);add(c,txt("No video is recorded or uploaded. The model estimates posture and can be wrong. Stop if uncomfortable or in pain.",13,MUTED,false));add(content,c);
+        add(c,txt(q.kind.equals("PUSHUP")?"Prop your phone in front of you, low to the floor. Face the camera in your starting push-up position. Only both shoulders need to be visible. Keep them centered with space below for the downward movement.":q.kind.equals("PLANK")?"Prop the phone low in front of you, just like push-ups. Keep both shoulders visible, level and centered. Your legs do not need to be in the frame.":q.kind.equals("JACK")?"Face the phone. Keep both shoulders and hands visible, including when your hands are overhead. If your feet also fit in frame, the app checks them too. Choose Arms only if you cannot fit your feet in frame. Start with feet together and arms down.":"Place your phone sideways to your body (side view). Keep shoulders, hips, knees and ankles in view. Use a stable surface and good light.",15,INK,false));space(c,10);
+        add(c,txt(q.kind.equals("PUSHUP")?"Start with straight arms and hold briefly to set your top line. Lower both shoulders to the bottom line and return to the top. This estimates reps from shoulders; it cannot confirm lower-body form.":q.kind.equals("PLANK")?"Get into your plank with a straight body and hold still to set the shoulder guide. The timer runs only when your shoulders stay aligned. A sustained loss of alignment resets it. Lower-body form is not checked.":q.kind.equals("SQUAT")?"Stand tall, lower into a controlled squat, then stand fully again.":"Raise both hands overhead, spread your feet, then return. Auto mode checks feet when visible at the start. Arms-only mode estimates reps from both hands without verifying feet.",14,MUTED,false));space(c,10);add(c,txt("No video is recorded or uploaded. The model estimates posture and can be wrong. Stop if uncomfortable or in pain.",13,MUTED,false));add(content,c);
         space(content,16);add(content,button("Open live camera",GREEN,WHITE,()->{
             if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)openLive(q);else permission.launch(Manifest.permission.CAMERA);
         }));
@@ -269,10 +269,17 @@ public class MainActivity extends ComponentActivity {
     private void openLive(Quest q){
         base("Workout",false);active=q;back("Cancel session");heading(q.title,"Complete "+q.goal+(q.kind.equals("PLANK")?" aligned seconds":" full reps")+".");
         LinearLayout score=card(PALE);TextView ctr=txt("0 / "+q.goal,34,DARK,true);ctr.setGravity(Gravity.CENTER);add(score,ctr);ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(q.goal);p.setProgressTintList(android.content.res.ColorStateList.valueOf(GREEN));add(score,p);add(content,score);
-        space(content,12);PreviewView view=new PreviewView(this);view.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);view.setScaleType(PreviewView.ScaleType.FIT_CENTER);view.setBackgroundColor(0xff15241d);FrameLayout previewBox=new FrameLayout(this);previewBox.addView(view,new FrameLayout.LayoutParams(-1,-1));PoseGuideView guides=new PoseGuideView(this,PoseEngine.Kind.valueOf(q.kind));previewBox.addView(guides,new FrameLayout.LayoutParams(-1,-1));content.addView(previewBox,new LinearLayout.LayoutParams(-1,dp(q.kind.equals("JACK")?420:310)));space(content,9);
-        TextView status=txt("Starting camera…",17,MUTED,true);add(content,status);space(content,6);add(content,txt(q.kind.equals("PLANK")?"Green = shoulders aligned; timer runs. Amber = adjust position.":q.kind.equals("JACK")?"Green = tracking. Follow the overhead and hands-down feedback.":"Green lines = aligned. Amber = adjust position. Complete both endpoints for a rep.",13,MUTED,false));
+        TextView status=txt("Starting camera…",17,MUTED,true);space(content,8);add(content,status);
+        if(q.kind.equals("JACK")){
+            Button mode=button("Tracking: Auto (arms + visible feet)",PALE,DARK,()->{});
+            mode.setOnClickListener(v->{if(live!=null){boolean armsOnly=live.toggleJackMode();mode.setText(armsOnly?"Tracking: Arms only (tap for Auto)":"Tracking: Auto (arms + visible feet)");}});
+            space(content,8);add(content,mode);
+        }
+        if(q.kind.equals("PUSHUP")){space(content,8);add(content,button("Recalibrate shoulder lines",PALE,DARK,()->{if(live!=null)live.recalibrate();}));}
+        space(content,12);PreviewView view=new PreviewView(this);view.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);view.setScaleType(PreviewView.ScaleType.FIT_CENTER);view.setBackgroundColor(0xff15241d);FrameLayout previewBox=new FrameLayout(this);previewBox.addView(view,new FrameLayout.LayoutParams(-1,-1));PoseGuideView guides=new PoseGuideView(this,PoseEngine.Kind.valueOf(q.kind));previewBox.addView(guides,new FrameLayout.LayoutParams(-1,-1));content.addView(previewBox,new LinearLayout.LayoutParams(-1,dp(q.kind.equals("JACK")?460:q.kind.equals("PUSHUP")?365:310)));space(content,9);
+        space(content,6);add(content,txt(q.kind.equals("PLANK")?"Green = shoulders aligned; timer runs. Amber = adjust position.":q.kind.equals("JACK")?"Green = tracking. Follow the overhead and hands-down feedback.":"Green lines = aligned. Amber = adjust position. Complete both endpoints for a rep.",13,MUTED,false));
         space(content,12);Button flip=button("Switch camera",PALE,DARK,()->{if(live!=null)live.flip();});add(content,flip);
-        if(q.kind.equals("PUSHUP")||q.kind.equals("PLANK")){space(content,8);add(content,button("Recalibrate shoulder lines",PALE,DARK,()->{if(live!=null)live.recalibrate();}));}
+        if(q.kind.equals("PLANK")){space(content,8);add(content,button("Recalibrate shoulder lines",PALE,DARK,()->{if(live!=null)live.recalibrate();}));}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         live=new CameraSession(q,view,guides,ctr,status,p);live.start();
     }
@@ -296,7 +303,8 @@ public class MainActivity extends ComponentActivity {
                     if(!provider.hasCamera(selector)){front=!front;selector=front?CameraSelector.DEFAULT_FRONT_CAMERA:CameraSelector.DEFAULT_BACK_CAMERA;}
                     boolean mirror=front;
                     Preview preview=new Preview.Builder().build();preview.setSurfaceProvider(view.getSurfaceProvider());
-                    analysis=new ImageAnalysis.Builder().setTargetResolution(new android.util.Size(640,480)).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();
+                    boolean portraitTracking=q.kind.equals("PUSHUP")||q.kind.equals("JACK");
+                    analysis=new ImageAnalysis.Builder().setTargetResolution(portraitTracking?new android.util.Size(480,640):new android.util.Size(640,480)).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();
                     analysis.setAnalyzer(cameraExecutor,image->analyze(image,gen,mirror));
                     ViewPort viewport=view.getViewPort();
                     if(viewport!=null)provider.bindToLifecycle(MainActivity.this,selector,new UseCaseGroup.Builder().setViewPort(viewport).addUseCase(preview).addUseCase(analysis).build());
@@ -315,7 +323,9 @@ public class MainActivity extends ComponentActivity {
                     PoseLandmarker.PoseLandmarkerOptions options=PoseLandmarker.PoseLandmarkerOptions.builder()
                         .setBaseOptions(BaseOptions.builder().setModelAssetPath(q.kind.equals("JACK")?"pose_landmarker_lite.task":"pose_landmarker_full.task").build())
                         .setRunningMode(RunningMode.VIDEO).setNumPoses(1)
-                        .setMinPoseDetectionConfidence(.35f).setMinPosePresenceConfidence(.35f).setMinTrackingConfidence(.35f).build();
+                        .setMinPoseDetectionConfidence(q.kind.equals("PUSHUP")||q.kind.equals("JACK")?.30f:.35f)
+                        .setMinPosePresenceConfidence(q.kind.equals("PUSHUP")||q.kind.equals("JACK")?.30f:.35f)
+                        .setMinTrackingConfidence(.35f).build();
                     detector=PoseLandmarker.createFromOptions(MainActivity.this,options);
                 }
                 original=image.toBitmap();
@@ -354,6 +364,12 @@ public class MainActivity extends ComponentActivity {
                 if(original!=null)original.recycle();
                 image.close();
             }
+        }
+        boolean toggleJackMode(){
+            acceptAfter=SystemClock.elapsedRealtime();
+            boolean armsOnly=!engine.jackArmsOnly();engine.setJackArmsOnly(armsOnly);guides.clear();
+            status.setText(armsOnly?"Arms-only estimate. Start with both hands down.":"Auto mode. Start with hands down and feet together.");
+            return armsOnly;
         }
         void recalibrate(){acceptAfter=SystemClock.elapsedRealtime();engine.recalibrate();guides.clear();status.setText(q.kind.equals("PLANK")?"Hold your plank position to set the shoulder guide.":"Hold straight arms to set your top line again.");}
         void flip(){if(closed)return;engine.recalibrate();guides.clear();front=!front;start();}

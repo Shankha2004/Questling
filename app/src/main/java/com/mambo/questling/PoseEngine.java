@@ -29,9 +29,19 @@ public final class PoseEngine {
     private double startX=Double.NaN,startY=Double.NaN,startWidth=Double.NaN;
     private double calibrationX,calibrationY,calibrationWidth;
     private int calibrationFrames;
+    private long calibrationAt=-1;
+    private double pushDepth=Double.NaN;
+    private boolean pushTransition;
+    private boolean jackArmsOnly;
+    public double guideDepth(){return pushDepth;}
+    public boolean jackArmsOnly(){return jackArmsOnly;}
+    public void setJackArmsOnly(boolean enabled){
+        if(kind!=Kind.JACK||jackArmsOnly==enabled)return;
+        interrupt();jackArmsOnly=enabled;
+    }
     private long plankLastGood=-1;
     private boolean plankMissed=false;
-    private long jackMissedAt=-1;
+    private long jackMissedAt=-1, jackFeetMissedAt=-1;
     private boolean jackFeetRequired=false;
     private double jackClosedFeet=Double.NaN;
     public boolean jackChecksFeet(){return jackFeetRequired;}
@@ -39,10 +49,10 @@ public final class PoseEngine {
     public double guideX(){return startX;}
     public double guideY(){return startY;}
     public double guideWidth(){return startWidth;}
-    public void recalibrate(){interrupt();startX=startY=startWidth=Double.NaN;calibrationFrames=0;}
+    public void recalibrate(){interrupt();startX=startY=startWidth=Double.NaN;calibrationFrames=0;calibrationAt=-1;pushDepth=Double.NaN;}
     public PoseEngine(Kind k,int goal){this.kind=k;this.goal=Math.max(1,goal);}
     public int getCount(){return count;}
-    public void interrupt(){phase=0;candidate=0;stable=0;last=-1;phaseAt=-1;hold=0;validSince=-1;trackedSide=-1;plankLastGood=-1;plankMissed=false;jackMissedAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;if(kind==Kind.PLANK&&count<goal)count=0;}
+    public void interrupt(){pushTransition=false;calibrationFrames=0;calibrationAt=-1;phase=0;candidate=0;stable=0;last=-1;phaseAt=-1;hold=0;validSince=-1;trackedSide=-1;plankLastGood=-1;plankMissed=false;jackMissedAt=jackFeetMissedAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;if(kind==Kind.PLANK&&count<goal)count=0;}
     private Result result(boolean valid,String msg){return new Result(count,valid,count>=goal,msg);}
     private boolean ok(P p){return p!=null&&p.c>=.65&&Double.isFinite(p.x)&&Double.isFinite(p.y);}
     private boolean all(P... ps){for(P p:ps)if(!ok(p))return false;return true;}
@@ -66,10 +76,10 @@ public final class PoseEngine {
     }
     private Result invalid(String reason){
         if(kind==Kind.PLANK){hold=0;count=0;validSince=-1;}
-        phase=0;candidate=0;stable=0;phaseAt=-1;trackedSide=-1;
+        pushTransition=false;phase=0;candidate=0;stable=0;phaseAt=-1;trackedSide=-1;
         return result(false,reason);
     }
-    private boolean confident(P p,double threshold,Frame f){
+    static boolean confident(P p,double threshold,Frame f){
         return p!=null&&p.c>=threshold&&Double.isFinite(p.x)&&Double.isFinite(p.y)&&p.x>=0&&p.x<=f.width&&p.y>=0&&p.y<=f.height;
     }
     private Result plankMiss(long now,String msg){
@@ -101,6 +111,86 @@ public final class PoseEngine {
         count=(int)Math.min(goal,hold/1000);
         return result(true,count>=goal?"Quest complete!":"Nice! Hold your shoulder position.");
     }
+    static final double PUSH_CONFIDENCE=.33, JACK_SHOULDER_CONFIDENCE=.35, JACK_HAND_CONFIDENCE=.32, JACK_FOOT_CONFIDENCE=.40;
+
+    private Result pushMiss(long now,String message){
+        // A brief missed landmark must not restart the entire calibration,
+        // but an unfinished rep is never credited across a missing pose.
+        if(!calibrated()&&(calibrationAt<0||now-calibrationAt>850)){
+            calibrationFrames=0;calibrationAt=-1;
+        }
+        return invalid(message);
+    }
+    private Result updatePush(Frame f,long now){
+        if(f==null)return pushMiss(now,"Show both shoulders to the camera.");
+        P l=f.at(11),r=f.at(12);
+        if(!confident(l,PUSH_CONFIDENCE,f)||!confident(r,PUSH_CONFIDENCE,f))
+            return pushMiss(now,"Show both shoulders to the camera.");
+        double midX=(l.x+r.x)/2,midY=(l.y+r.y)/2,sw=Math.abs(r.x-l.x);
+        if(sw<Math.max(16,f.width*.08)||sw>f.width*.96||Math.abs(l.y-r.y)>sw*.32)
+            return pushMiss(now,"Face the camera and keep both shoulders fairly level.");
+        if(!calibrated()){
+            // A floor-level camera often places the shoulders low in the
+            // image. Measure available space rather than demand a fixed band.
+            double room=f.height-Math.max(l.y,r.y)-2;
+            if(room<sw*.25){
+                calibrationFrames=0;calibrationAt=-1;
+                return invalid("Tilt the phone down a little so both shoulders can move lower.");
+            }
+            if(calibrationFrames==0||Math.abs(midY-calibrationY)>sw*.13||
+                Math.abs(midX-calibrationX)>sw*.13||Math.abs(sw-calibrationWidth)>sw*.23){
+                calibrationFrames=1;calibrationX=midX;calibrationY=midY;calibrationWidth=sw;
+                calibrationAt=now;
+                return result(false,"Straighten your arms. Hold still to set the top line (1/3).");
+            }
+            calibrationAt=now;
+            calibrationX=(calibrationX+midX)/2;calibrationY=(calibrationY+midY)/2;
+            calibrationWidth=(calibrationWidth+sw)/2;
+            if(++calibrationFrames<3)return result(false,"Hold your starting position (2/3).");
+            startX=calibrationX;startY=calibrationY;startWidth=calibrationWidth;
+            // Keep a meaningful measured movement even near the bottom edge.
+            pushDepth=Math.max(startWidth*.18,Math.min(startWidth*.24,room*.72));
+            phase=1;phaseAt=now;candidate=stable=0;pushTransition=false;
+            return result(true,"Calibrated! Lower to the bottom line.");
+        }
+        if(Math.abs(midX-startX)>startWidth*.33||sw<startWidth*.60||sw>startWidth*1.65||midY<startY-startWidth*.28)
+            return pushMiss(now,"Return to your shoulder guide, or tap Recalibrate if the phone moved.");
+        double drop=midY-startY;
+        int state=drop<=startWidth*.09?1:drop>=pushDepth?2:3;
+        if(phase!=0&&now-phaseAt>12000){phase=0;candidate=stable=0;pushTransition=false;}
+        if(state==3){
+            candidate=stable=0;
+            if(phase==1||phase==2)pushTransition=true;
+            return result(true,phase==2?"Return to the top line.":phase==1?"Lower to the bottom line.":"Start at the top line.");
+        }
+        if(state!=candidate){candidate=state;stable=1;}else stable++;
+        // At slower inference rates a transition plus one endpoint is enough.
+        // A single isolated endpoint with no observed approach is not.
+        if(stable<2&&!pushTransition)return result(true,"Hold that position a moment.");
+        if(state==1&&phase==0){phase=1;phaseAt=now;pushTransition=false;}
+        else if(state==2&&phase==1&&now-phaseAt>=150){phase=2;phaseAt=now;pushTransition=false;}
+        else if(state==1&&phase==2&&now-phaseAt>=150){count++;phase=1;phaseAt=now;pushTransition=false;}
+        else if((state==1&&phase==1)||(state==2&&phase==2))pushTransition=false;
+        return result(true,count>=goal?"Quest complete!":phase==2?"Great! Return to the top line.":phase==1?"Lower to the bottom line.":"Start at the top line.");
+    }
+
+    static P jackHand(Frame f,int side){
+        P wrist=f.at(15+side);
+        if(confident(wrist,JACK_HAND_CONFIDENCE,f))return wrist;
+        // Motion blur may hide a wrist briefly while a hand landmark remains.
+        P best=null;
+        for(int index:new int[]{17+side,19+side,21+side}){
+            P hand=f.at(index);
+            if(confident(hand,JACK_HAND_CONFIDENCE,f)&&(best==null||hand.c>best.c))best=hand;
+        }
+        return best;
+    }
+    static double jackHighLine(Frame f){
+        P ls=f.at(11),rs=f.at(12),nose=f.at(0);
+        double sw=Math.abs(ls.x-rs.x);
+        double high=(ls.y+rs.y)/2-sw*.35;
+        return confident(nose,.40,f)?Math.min(high,nose.y+sw*.20):high;
+    }
     private Result jackMiss(long now,String msg){
         if(jackMissedAt<0)jackMissedAt=now;
         if(now-jackMissedAt>400){phase=0;phaseAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;}
@@ -108,42 +198,52 @@ public final class PoseEngine {
     }
     private Result updateJack(Frame f,long now){
         if(f==null)return jackMiss(now,"Face the camera; show shoulders and both hands.");
-        P ls=f.at(11),rs=f.at(12),lw=f.at(15),rw=f.at(16),nose=f.at(0),la=f.at(27),ra=f.at(28);
-        if(!confident(ls,.50,f)||!confident(rs,.50,f)||!confident(lw,.40,f)||!confident(rw,.40,f))
-            return jackMiss(now,"Keep both shoulders and hands in view.");
+        P ls=f.at(11),rs=f.at(12),lw=jackHand(f,0),rw=jackHand(f,1),la=f.at(27),ra=f.at(28);
+        if(!confident(ls,JACK_SHOULDER_CONFIDENCE,f)||!confident(rs,JACK_SHOULDER_CONFIDENCE,f)||lw==null||rw==null)
+            return jackMiss(now,"Keep both shoulders and hands in view, including overhead.");
         double sw=Math.abs(ls.x-rs.x);
-        if(sw<Math.max(10,f.width*.07)||Math.abs(ls.y-rs.y)>sw*.65)
+        if(sw<Math.max(10,f.width*.055)||Math.abs(ls.y-rs.y)>sw*.65)
             return jackMiss(now,"Face the camera, with both shoulders visible.");
-        // A single valid endpoint is accepted: fast jumping jacks often only
-        // appear once per endpoint at mobile inference frame rates.
-        double shoulderY=(ls.y+rs.y)/2;
-        double highLine=shoulderY-sw*.48;
-        if(confident(nose,.45,f))highLine=Math.min(highLine,nose.y+sw*.12);
-        boolean low=lw.y>ls.y+sw*.28&&rw.y>rs.y+sw*.28;
+        double highLine=jackHighLine(f);
+        boolean low=lw.y>ls.y+sw*.18&&rw.y>rs.y+sw*.18;
         boolean high=lw.y<=highLine&&rw.y<=highLine;
-        boolean feetVisible=confident(la,.45,f)&&confident(ra,.45,f);
+        boolean feetVisible=!jackArmsOnly&&confident(la,JACK_FOOT_CONFIDENCE,f)&&confident(ra,JACK_FOOT_CONFIDENCE,f);
         double feet=feetVisible?Math.abs(la.x-ra.x)/sw:Double.NaN;
         boolean feetClosed=feetVisible&&feet<=1.45;
         if(jackMissedAt>=0&&now-jackMissedAt>400){phase=0;phaseAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;}
-        if(jackFeetRequired&&!feetVisible)return jackMiss(now,"Keep feet in frame for this rep.");
         jackMissedAt=-1;
         if(phase!=0&&now-phaseAt>7000){phase=0;phaseAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;}
         if(phase==0){
             if(low&&(!feetVisible||feetClosed)){
-                phase=1;phaseAt=now;jackFeetRequired=feetVisible;jackClosedFeet=feet;
-                return result(true,jackFeetRequired?"Ready! Raise both hands overhead and spread feet.":"Arms-only mode: raise both hands overhead.");
+                phase=1;phaseAt=now;jackFeetMissedAt=-1;jackFeetRequired=feetVisible;jackClosedFeet=feet;
+                return result(true,jackFeetRequired?"Ready! Raise both hands overhead and spread feet.":"Arms-only estimate: raise both hands overhead.");
             }
             return result(true,"Start with both hands down and feet together.");
         }
         String mode=jackFeetRequired?"":" (arms only)";
+        if(jackFeetRequired&&!feetVisible){
+            if(jackFeetMissedAt<0)jackFeetMissedAt=now;
+            if(now-jackFeetMissedAt>500){
+                phase=0;phaseAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;
+            }
+            // Feet must be measured at both endpoints; transient blur between
+            // endpoints is not itself a reason to discard an otherwise valid rep.
+            return result(false,"Show both feet at each endpoint, or choose arms-only mode.");
+        }
+        if(jackFeetMissedAt>=0&&now-jackFeetMissedAt>500){
+            phase=0;phaseAt=-1;jackFeetRequired=false;jackClosedFeet=Double.NaN;jackFeetMissedAt=-1;
+            return result(false,"Tracking lost. Start again with both hands down.");
+        }
+        jackFeetMissedAt=-1;
         if(phase==1){
-            boolean spread=!jackFeetRequired||(feet>=1.35&&feet>=jackClosedFeet+.38);
-            if(high&&spread&&now-phaseAt>=100){phase=2;phaseAt=now;return result(true,"Great! Arms down, feet together."+mode);}
+            boolean spread=!jackFeetRequired||(feet>=.95&&feet>=jackClosedFeet+.25);
+            if(high&&spread&&now-phaseAt>=90){phase=2;phaseAt=now;return result(true,"Great! Arms down, feet together."+mode);}
             if(high&&!spread)return result(true,"Spread your feet a little wider.");
             return result(true,"Raise both hands overhead."+mode);
         }
-        if(low&&(!jackFeetRequired||feetClosed)&&now-phaseAt>=100){
-            count++;phase=1;phaseAt=now;jackFeetRequired=feetVisible;jackClosedFeet=feet;
+        boolean returned=!jackFeetRequired||(feetClosed&&feet<=jackClosedFeet+.24);
+        if(low&&returned&&now-phaseAt>=90){
+            count++;phase=1;phaseAt=now;jackFeetMissedAt=-1;jackFeetRequired=feetVisible;jackClosedFeet=feet;
             return result(true,count>=goal?"Quest complete!":"Nice! Next rep."+mode);
         }
         return result(true,"Bring both hands down and feet together."+mode);
@@ -152,34 +252,14 @@ public final class PoseEngine {
     /** Monotonic timestamps in ms. No missing-time credit or phase bridging. */
     public Result update(Frame f,long now){
         if(count>=goal)return result(true,"Quest complete!");
-        if(last>=0 && (now<=last || now-last>650)){interrupt();calibrationFrames=0;}
-        long dt=last<0?0:Math.min(250,now-last);last=now;
+        if(last>=0 && (now<=last || now-last>((kind==Kind.PUSHUP||kind==Kind.JACK)?1250:650))){interrupt();calibrationFrames=0;}
+        last=now;
         if(kind==Kind.PLANK)return updateFrontPlank(f,now);
         if(kind==Kind.JACK)return updateJack(f,now);
-        if(f==null){calibrationFrames=0;return invalid(kind==Kind.PUSHUP?"Keep both shoulders visible.":"Step back until the required joints are visible.");}
+        if(kind==Kind.PUSHUP)return updatePush(f,now);
+        if(f==null)return invalid("Step back until the required joints are visible.");
         int state=0; // 1=start, 2=bottom/open, 3=valid transition
-        if(kind==Kind.PUSHUP){
-            P l=f.at(11),r=f.at(12);
-            if(l==null||r==null||l.c<.50||r.c<.50||!Double.isFinite(l.x)||!Double.isFinite(l.y)||!Double.isFinite(r.x)||!Double.isFinite(r.y)){calibrationFrames=0;return invalid("Show both shoulders to the camera.");}
-            double midX=(l.x+r.x)/2,midY=(l.y+r.y)/2,sw=Math.abs(r.x-l.x);
-            if(sw<f.width*.15||sw>f.width*.85||midX<f.width*.20||midX>f.width*.80||midY<f.height*.12||midY>f.height*.90||Math.abs(l.y-r.y)>sw*.23){
-                calibrationFrames=0;return invalid("Center both shoulders and keep them level.");
-            }
-            if(!calibrated()){
-                if(midY>f.height*.72||midY+sw*.30>f.height*.88){calibrationFrames=0;return invalid("Raise or tilt your phone so shoulders have room to move down.");}
-                if(calibrationFrames==0||Math.abs(midY-calibrationY)>sw*.07||Math.abs(midX-calibrationX)>sw*.07||Math.abs(sw-calibrationWidth)>sw*.12){
-                    calibrationFrames=1;calibrationX=midX;calibrationY=midY;calibrationWidth=sw;
-                    return result(false,"Start with arms straight. Hold still to set the top line.");
-                }
-                calibrationFrames++;
-                if(calibrationFrames<4)return result(false,"Hold your starting position…");
-                startX=calibrationX;startY=calibrationY;startWidth=calibrationWidth;
-            }
-            if(Math.abs(midX-startX)>startWidth*.28||sw<startWidth*.65||sw>startWidth*1.55||midY<startY-startWidth*.22)
-                return invalid("Keep centered on the guide; recalibrate if you moved the phone.");
-            double drop=(midY-startY)/startWidth;
-            state=drop<=.10?1:drop>=.28?2:3;
-        }else{
+        {
             boolean arms=kind!=Kind.SQUAT;
             int s=trackedSide>=0?trackedSide:side(f,arms);
             if(s<0)return invalid("Show your entire body from the side.");

@@ -25,10 +25,90 @@ public class EngineSmoke {
     a[15]=p(open?90:170,open?50:220);a[16]=p(open?310:230,open?50:220);
     a[23]=p(170,230);a[24]=p(230,230);a[27]=p(open?95:185,350);a[28]=p(open?305:215,350);return new PoseEngine.Frame(a);
   }
+  static PoseEngine.Frame closePush(double y,double dx,double width,double confidence){
+    PoseEngine.P[] a=new PoseEngine.P[33];
+    // Portrait, phone low to the floor; no other body landmarks required.
+    a[11]=new PoseEngine.P(160+dx-width/2,y,confidence);
+    a[12]=new PoseEngine.P(160+dx+width/2,y+5,confidence);
+    return new PoseEngine.Frame(a,480,640);
+  }
+  static void latestWorkoutRegressions(){
+    PoseEngine e=new PoseEngine(PoseEngine.Kind.PUSHUP,3);
+    e.update(closePush(510,0,140,.42),100);
+    e.update(closePush(519,8,150,.46),650);
+    e.update(null,800); // one transient missing frame during calibration
+    e.update(closePush(514,-4,142,.41),1100);
+    check(e.calibrated(),"low floor camera, imperfect pose, brief dropout still calibrates");
+    check(e.guideY()>500&&e.guideDepth()>=e.guideWidth()*.18,"calibrated lines use measured movement");
+    // Slow phone: each of these frames is separated by more than 650ms.
+    double top=e.guideY()-2.5, width=e.guideWidth(), bottom=e.guideDepth();
+    e.update(closePush(top+bottom*.55,0,width,.44),1900);
+    e.update(closePush(top+bottom+4,0,width,.43),2700);
+    e.update(closePush(top+bottom*.55,0,width,.47),3500);
+    e.update(closePush(top,0,width,.45),4300);
+    check(e.getCount()==1,"low inference rate with observed approach counts one full rep");
+    e.update(closePush(top,0,width,.41),5100);
+    e.update(closePush(top,0,width,.41),5900);
+    check(e.getCount()==1,"steady pose after return is not another rep");
+    e.recalibrate();
+    check(!e.calibrated()&&e.getCount()==1&&Double.isNaN(e.guideDepth()),"recalibration retains completed reps and clears lines");
+    e=new PoseEngine(PoseEngine.Kind.PUSHUP,1);
+    for(int i=0;i<4;i++)e.update(closePush(625,0,140,.8),100+i*150);
+    check(!e.calibrated(),"not enough room for measurable shoulder drop");
+    e=new PoseEngine(PoseEngine.Kind.PUSHUP,1);
+    for(int i=0;i<4;i++)e.update(closePush(510,-120,140,.8),100+i*150);
+    check(!e.calibrated(),"offscreen shoulder must not calibrate");
+    e=new PoseEngine(PoseEngine.Kind.PUSHUP,1);
+    for(int i=0;i<4;i++)e.update(closePush(510,0,140,.20),100+i*150);
+    check(!e.calibrated(),"very low confidence must not calibrate");
+    e=new PoseEngine(PoseEngine.Kind.PUSHUP,1);
+    for(int i=0;i<4;i++)e.update(closePush(510,0,140,.48),100+i*150);
+    check(e.calibrated(),"portrait shoulder-only calibration");
+    e.update(closePush(530,0,140,.48),850);
+    e.update(closePush(530,0,140,.48),1000);
+    e.update(closePush(510,0,140,.48),1150);
+    e.update(closePush(510,0,140,.48),1300);
+    check(e.getCount()==0,"small shoulder bob still cannot count");
+
+    PoseEngine.Frame low=jack(false),high=jack(true);
+    low.p[15]=p(170,142);low.p[16]=p(230,142); // hands straight beside the shoulders
+    high.p[15]=new PoseEngine.P(175,87,.36);high.p[16]=new PoseEngine.P(225,87,.35);
+    high.p[27]=p(157,350);high.p[28]=p(243,350); // normal rather than exaggerated spread
+    e=new PoseEngine(PoseEngine.Kind.JACK,2);
+    e.update(low,100);e.update(high,850);e.update(low,1600);
+    check(e.getCount()==1,"moderate foot spread and slow frames count");
+    PoseEngine.Frame blurred=jack(true);
+    blurred.p[15]=new PoseEngine.P(175,87,.1);blurred.p[16]=null;
+    blurred.p[19]=new PoseEngine.P(175,87,.56);blurred.p[20]=new PoseEngine.P(225,87,.54);
+    e.update(blurred,1800);e.update(low,2000);
+    check(e.getCount()==2,"visible finger landmarks can substitute for blurred wrists");
+    e=new PoseEngine(PoseEngine.Kind.JACK,1);
+    blurred.p[20]=null;
+    e.update(low,100);e.update(blurred,250);e.update(low,400);
+    check(e.getCount()==0,"one visible hand cannot count as both");
+    PoseEngine.Frame noSpread=jack(true);
+    noSpread.p[27]=p(185,350);noSpread.p[28]=p(215,350);
+    e=new PoseEngine(PoseEngine.Kind.JACK,2);
+    e.update(low,100);e.update(noSpread,250);e.update(low,400);
+    check(e.getCount()==0,"automatic mode still requires measured foot spread");
+    e.setJackArmsOnly(true);
+    e.update(low,500);e.update(noSpread,650);e.update(low,800);
+    check(e.getCount()==1&&!e.jackChecksFeet(),"explicit arms-only estimates without feet");
+    e.update(noSpread,950);e.setJackArmsOnly(false);e.update(low,1100);
+    check(e.getCount()==1,"mode toggle clears partial reps but preserves completed reps");
+    e=new PoseEngine(PoseEngine.Kind.JACK,1);
+    PoseEngine.Frame missingFeet=jack(true);missingFeet.p[27]=missingFeet.p[28]=null;
+    e.update(low,100);e.update(high,250);e.update(missingFeet,400);e.update(missingFeet,600);e.update(low,1000);
+    check(e.getCount()==0,"sustained missing feet cannot bridge a checked rep");
+    e=new PoseEngine(PoseEngine.Kind.JACK,1);
+    e.update(low,100);e.update(missingFeet,250);e.update(high,400);e.update(low,550);
+    check(e.getCount()==1,"brief feet occlusion between measured endpoints is tolerated");
+  }
   static void sequence(PoseEngine e,PoseEngine.Frame top,PoseEngine.Frame bottom){
     e.update(top,100);e.update(top,250);e.update(bottom,500);e.update(bottom,650);e.update(top,900);e.update(top,1050);
   }
   public static void main(String[] args){
+    latestWorkoutRegressions();
     PoseEngine e=new PoseEngine(PoseEngine.Kind.PUSHUP,1);long t=calibrate(e);move(e,push(true,false),t+150);move(e,push(false,false),t+450);check(e.getCount()==1,"shoulder-only front pushup");
     e=new PoseEngine(PoseEngine.Kind.PUSHUP,2);t=calibrate(e);for(int i=0;i<10;i++)e.update(push(false,false),t+i*150);check(e.getCount()==0,"static top not a rep");
     e=new PoseEngine(PoseEngine.Kind.PUSHUP,2);for(int i=0;i<10;i++)e.update(push(true,false),100+i*150);check(e.getCount()==0,"static down not a rep");

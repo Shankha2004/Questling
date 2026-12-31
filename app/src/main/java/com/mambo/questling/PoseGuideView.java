@@ -11,11 +11,11 @@ final class PoseGuideView extends View {
     private PoseEngine.Frame frame;
     private PoseEngine.Result result;
     private boolean mirror, calibrated, jackFeet;
-    private double gx,gy,gw;
+    private double gx,gy,gw,depth;
     private static final int GREEN=0xff69e599, AMBER=0xffffce76, WHITE=0xfff7fff6;
     PoseGuideView(Context context,PoseEngine.Kind kind){super(context);this.kind=kind;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
     void update(PoseEngine.Frame f,PoseEngine.Result r,boolean mirror,PoseEngine engine){
-        frame=f;result=r;this.mirror=mirror;calibrated=engine.calibrated();jackFeet=engine.jackChecksFeet();gx=engine.guideX();gy=engine.guideY();gw=engine.guideWidth();invalidate();
+        frame=f;result=r;this.mirror=mirror;calibrated=engine.calibrated();jackFeet=engine.jackChecksFeet();gx=engine.guideX();gy=engine.guideY();gw=engine.guideWidth();depth=engine.guideDepth();invalidate();
     }
     void clear(){frame=null;result=null;calibrated=false;invalidate();}
     private float left,top,scale,w,h;
@@ -30,7 +30,7 @@ final class PoseGuideView extends View {
         float tw=paint.measureText(s);px=Math.max(8,Math.min(getWidth()-tw-8,px));py=Math.max(18,Math.min(getHeight()-10,py));
         paint.setColor(0xb820382e);c.drawRoundRect(px-5,py-15,px+tw+5,py+5,5,5,paint);paint.setColor(color);c.drawText(s,px,py,paint);
     }
-    private boolean visible(PoseEngine.P p){return p!=null&&p.c>=(kind==PoseEngine.Kind.JACK?.40:kind==PoseEngine.Kind.PLANK?.50:.55)&&p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h;}
+    private boolean visible(PoseEngine.P p){return p!=null&&p.c>=(kind==PoseEngine.Kind.JACK?PoseEngine.JACK_HAND_CONFIDENCE:kind==PoseEngine.Kind.PUSHUP?PoseEngine.PUSH_CONFIDENCE:kind==PoseEngine.Kind.PLANK?.50:.55)&&p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h;}
     private void joint(Canvas c,int i,int color){
         PoseEngine.P p=frame.at(i);if(!visible(p))return;
         paint.setColor(color);paint.setStyle(Paint.Style.FILL);c.drawCircle(x(p.x),y(p.y),5*getResources().getDisplayMetrics().density,paint);
@@ -44,12 +44,16 @@ final class PoseGuideView extends View {
         int color=result!=null&&result.valid?GREEN:AMBER;
         if(kind==PoseEngine.Kind.PUSHUP||kind==PoseEngine.Kind.PLANK){
             double cx=calibrated?gx:w*.5,cy=calibrated?gy:h*.42,span=calibrated?gw:w*.58;
-            float x1=x(cx-span*.58),x2=x(cx+span*.58);
+            PoseEngine.P ls=frame.at(11),rs=frame.at(12);
+            if(kind==PoseEngine.Kind.PUSHUP&&!calibrated&&visible(ls)&&visible(rs)){
+                cx=(ls.x+rs.x)/2;cy=(ls.y+rs.y)/2;span=Math.abs(ls.x-rs.x);
+            }
+            float x1=x(Math.max(0,cx-span*.58)),x2=x(Math.min(w,cx+span*.58));
             line(c,x1,y(cy),x2,y(cy),color,3,true);
-            label(c,calibrated?(kind==PoseEngine.Kind.PLANK?"HOLD SHOULDERS HERE":"TOP / straighten"):"CENTER BOTH SHOULDERS",Math.min(x1,x2),y(cy)-10,color);
+            label(c,calibrated?(kind==PoseEngine.Kind.PLANK?"HOLD SHOULDERS HERE":"TOP / straighten"):"HOLD BOTH SHOULDERS STILL",Math.min(x1,x2),y(cy)-10,color);
             if(calibrated&&kind==PoseEngine.Kind.PUSHUP){
-                line(c,x1,y(cy+span*.28),x2,y(cy+span*.28),color,3,true);
-                label(c,"BOTTOM / lower",Math.min(x1,x2),y(cy+span*.28)+21,color);
+                line(c,x1,y(cy+depth),x2,y(cy+depth),color,3,true);
+                label(c,"BOTTOM / lower",Math.min(x1,x2),y(cy+depth)+21,color);
             }
             bone(c,11,12,color);joint(c,11,color);joint(c,12,color);
         }else{
@@ -66,22 +70,31 @@ final class PoseGuideView extends View {
             }else{
                 PoseEngine.P nose=frame.at(0),ls=frame.at(11),rs=frame.at(12),la=frame.at(27),ra=frame.at(28);
                 if(visible(ls)&&visible(rs)){
-                    double mid=(ls.x+rs.x)/2,span=Math.abs(ls.x-rs.x),high=(ls.y+rs.y)/2-span*.48;
-                    if(visible(nose))high=Math.min(high,nose.y+span*.12);
+                    double mid=(ls.x+rs.x)/2,span=Math.abs(ls.x-rs.x),high=PoseEngine.jackHighLine(frame);
                     line(c,x(Math.max(0,mid-span)),y(high),x(Math.min(w,mid+span)),y(high),color,2,true);
                     label(c,"Raise both hands above",left+10,y(high)-10,color);
-                    double low=Math.max(ls.y,rs.y)+span*.28;
+                    double low=Math.max(ls.y,rs.y)+span*.18;
                     line(c,x(Math.max(0,mid-span)),y(low),x(Math.min(w,mid+span)),y(low),color,2,true);
                     label(c,"Return hands below",left+10,y(low)+18,color);
-                    if(visible(la)&&visible(ra)){
+                    if(jackFeet&&PoseEngine.confident(la,PoseEngine.JACK_FOOT_CONFIDENCE,frame)&&PoseEngine.confident(ra,PoseEngine.JACK_FOOT_CONFIDENCE,frame)){
                         double floor=(la.y+ra.y)/2;
                         line(c,x(Math.max(0,mid-span)),y(floor),x(Math.min(w,mid+span)),y(floor),color,2,true);
                         label(c,"Feet wide, then together",left+10,y(floor)-10,color);
                     }
-                    label(c,jackFeet?"ARMS + FEET":"ARMS / FEET OPTIONAL",left+10,top+22,color);
+                    label(c,jackFeet?"ARMS + FEET":"ARMS-ONLY ESTIMATE",left+10,top+22,color);
                 }else label(c,"Face camera: shoulders and hands",left+10,top+22,color);
             }
             for(int[] edge:edges){bone(c,edge[0],edge[1],color);joint(c,edge[0],color);joint(c,edge[1],color);}
+            if(kind==PoseEngine.Kind.JACK){
+                for(int side=0;side<2;side++){
+                    PoseEngine.P hand=PoseEngine.jackHand(frame,side);
+                    if(hand!=null&&hand!=frame.at(15+side)){
+                        PoseEngine.P elbow=frame.at(13+side);
+                        if(visible(elbow))line(c,x(elbow.x),y(elbow.y),x(hand.x),y(hand.y),color,3,false);
+                        paint.setColor(color);c.drawCircle(x(hand.x),y(hand.y),5*getResources().getDisplayMetrics().density,paint);
+                    }
+                }
+            }
         }
     }
 }
